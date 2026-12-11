@@ -4,6 +4,7 @@ import { useRouter, useParams } from 'next/navigation';
 import { useState, useCallback, useRef } from 'react';
 import { useFetchOnce } from '@/hooks/useFetchOnce';
 import { useLayoutUser } from '@/components/AppLayout';
+import { getCachedData, fetchWithCache } from '@/lib/cache';
 import Link from 'next/link';
 
 export default function CertificatePage() {
@@ -11,16 +12,16 @@ export default function CertificatePage() {
   const router = useRouter();
   const certId = params.id as string;
   const { setPageLoading } = useLayoutUser();
-  const [certificate, setCertificate] = useState<any>(null);
+  const cachedCerts = getCachedData<any>('/api/certificates');
+  const initialCert = cachedCerts?.certificates?.find((c: any) => c.id === certId) || null;
+  const [certificate, setCertificate] = useState<any>(initialCert);
   const [error, setError] = useState('');
   const printRef = useRef<HTMLDivElement>(null);
 
   const fetchCertificate = useCallback(async () => {
     try {
-      const resp = await fetch(`/api/certificates`);
-      if (!resp.ok) throw new Error('Failed to load certificates');
-      const data = await resp.json();
-      const cert = data.certificates.find((c: any) => c.id === certId);
+      const data = await fetchWithCache<any>('/api/certificates');
+      const cert = data.certificates?.find((c: any) => c.id === certId);
       
       if (!cert) throw new Error('Certificate not found');
       

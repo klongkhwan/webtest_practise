@@ -45,6 +45,7 @@ CREATE TABLE courses (
 CREATE INDEX idx_courses_status ON courses(status);
 CREATE INDEX idx_courses_created_by ON courses(created_by);
 CREATE INDEX idx_courses_is_paid ON courses(is_paid);
+CREATE INDEX idx_courses_status_created_at ON courses(status, created_at DESC);
 
 -- ============================================================
 -- 3. LESSONS TABLE
@@ -132,6 +133,7 @@ CREATE TABLE enrollments (
 CREATE INDEX idx_enrollments_user_id ON enrollments(user_id);
 CREATE INDEX idx_enrollments_course_id ON enrollments(course_id);
 CREATE INDEX idx_enrollments_status ON enrollments(status);
+CREATE INDEX idx_enrollments_user_enrolled_at ON enrollments(user_id, enrolled_at DESC);
 
 -- ============================================================
 -- 8. LESSON PROGRESS TABLE
@@ -151,6 +153,7 @@ CREATE TABLE lesson_progress (
 CREATE INDEX idx_lesson_progress_user_id ON lesson_progress(user_id);
 CREATE INDEX idx_lesson_progress_course_id ON lesson_progress(course_id);
 CREATE INDEX idx_lesson_progress_lesson_id ON lesson_progress(lesson_id);
+CREATE INDEX idx_lesson_progress_user_course ON lesson_progress(user_id, course_id);
 
 -- ============================================================
 -- 9. QUIZ ATTEMPTS TABLE
@@ -205,6 +208,7 @@ CREATE TABLE certificates (
 CREATE INDEX idx_certificates_user_id ON certificates(user_id);
 CREATE INDEX idx_certificates_course_id ON certificates(course_id);
 CREATE INDEX idx_certificates_number ON certificates(certificate_number);
+CREATE INDEX idx_certificates_user_issued_at ON certificates(user_id, issued_at DESC);
 
 -- ============================================================
 -- 12. OTP CODES TABLE

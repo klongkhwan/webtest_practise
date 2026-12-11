@@ -2,41 +2,40 @@
 
 import { useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useFetchOnce } from '@/hooks/useFetchOnce';
 import { useLayoutUser } from '@/components/AppLayout';
 import { Breadcrumb } from '@/components/Breadcrumb';
 import { QuizView } from '@/components/QuizView';
+import { getCachedData, fetchWithCache, invalidateCache } from '@/lib/cache';
 import type { Course, Lesson, LessonProgress } from '@/types/database';
 
 export default function LessonPage() {
   const params = useParams();
+  const router = useRouter();
   const lessonId = params.id as string;
   const { user: currentUser, setPageLoading } = useLayoutUser();
   const isInitialLoad = useRef(true);
 
-  const [lesson, setLesson] = useState<Lesson | null>(null);
-  const [course, setCourse] = useState<Course | null>(null);
-  const [progress, setProgress] = useState<LessonProgress | null>(null);
-  const [hasAccess, setHasAccess] = useState(false);
+  const cached = getCachedData<any>(`/api/lessons/${lessonId}`);
+  const [lesson, setLesson] = useState<Lesson | null>(() => cached?.lesson || null);
+  const [course, setCourse] = useState<Course | null>(() => cached?.lesson?.course || null);
+  const [progress, setProgress] = useState<LessonProgress | null>(() => cached?.progress || null);
+  const [hasAccess, setHasAccess] = useState(() => !!cached?.hasAccess);
   const [completing, setCompleting] = useState(false);
   const [error, setError] = useState('');
-  const [quizPassed, setQuizPassed] = useState(false);
-  const [courseAccessible, setCourseAccessible] = useState(false);
+  const [quizPassed, setQuizPassed] = useState(() => !!cached?.quizPassed);
+  const [courseAccessible, setCourseAccessible] = useState(() => !!cached?.courseAccessible);
   const [showConfirm, setShowConfirm] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [showEnrollConfirm, setShowEnrollConfirm] = useState(false);
   const [showQuizMode, setShowQuizMode] = useState(false);
   const [activeQuizId, setActiveQuizId] = useState('');
-  const [lessonProgresses, setLessonProgresses] = useState<any[]>([]);
+  const [lessonProgresses, setLessonProgresses] = useState<any[]>(() => cached?.lessonProgresses || []);
 
   const fetchLessonDetails = useCallback(async () => {
     try {
-      const response = await fetch(`/api/lessons/${lessonId}`);
-      if (!response.ok) {
-        throw new Error('Lesson not found');
-      }
-      const data = await response.json();
+      const data = await fetchWithCache<any>(`/api/lessons/${lessonId}`);
       setLesson(data.lesson);
       setCourse(data.lesson?.course || null);
       setProgress(data.progress);
@@ -83,16 +82,18 @@ export default function LessonPage() {
       const data = await response.json();
       setProgress(data.progress);
       setShowConfirm(false);
+      invalidateCache('/api/courses');
+      invalidateCache('/api/enrollments');
 
       const nextLesson = course.lessons && currentIndex >= 0 && currentIndex + 1 < course.lessons.length
         ? course.lessons[currentIndex + 1]
         : null;
 
       if (nextLesson) {
-        window.location.href = `/lessons/${nextLesson.id}`;
+        router.push(`/lessons/${nextLesson.id}`);
       } else {
         // Last lesson completed - go to course overview
-        window.location.href = `/courses/${course.id}?completed=true`;
+        router.push(`/courses/${course.id}?completed=true`);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'An error occurred';
@@ -118,7 +119,7 @@ export default function LessonPage() {
 
   const handleEnrollClick = () => {
     if (!currentUser) {
-      window.location.href = `/login?redirect=/lessons/${lessonId}`;
+      router.push(`/login?redirect=/lessons/${lessonId}`);
       return;
     }
     setShowEnrollConfirm(true);
@@ -148,10 +149,14 @@ export default function LessonPage() {
       }
 
       setShowEnrollConfirm(false);
-      window.location.reload();
+      invalidateCache('/api/enrollments');
+      invalidateCache('/api/courses');
+      setCourseAccessible(true);
+      await fetchLessonDetails();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'An error occurred';
       setError(message);
+    } finally {
       setEnrolling(false);
     }
   };

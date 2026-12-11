@@ -7,13 +7,16 @@ import Link from 'next/link';
 import { useLayoutUser } from '@/components/AppLayout';
 import { FormInput } from '@/components/FormInput';
 import { Snackbar } from '@/components/Snackbar';
+import { getCachedData, fetchWithCache, invalidateCache } from '@/lib/cache';
 import type { Course } from '@/types/database';
 
 type StatusFilter = 'ALL' | 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
 
 export default function InstructorPage() {
   const { user: currentUser, setPageLoading } = useLayoutUser();
-  const [courses, setCourses] = useState<Course[]>([]);
+  const [courses, setCourses] = useState<Course[]>(() => {
+    return getCachedData<any>('/api/courses?status=DRAFT,PUBLISHED,ARCHIVED')?.courses || [];
+  });
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
@@ -47,11 +50,8 @@ export default function InstructorPage() {
   const fetchCourses = useCallback(async (status: StatusFilter = activeFilter, search: string = searchQuery) => {
     setFetching(true);
     try {
-      const response = await fetch(buildApiUrl(status, search));
-      if (response.ok) {
-        const data = await response.json();
-        setCourses(data.courses || []);
-      }
+      const data = await fetchWithCache<any>(buildApiUrl(status, search), { ttl: 15_000 });
+      setCourses(data.courses || []);
     } catch (error) {
       console.error('Failed to fetch courses:', error);
     } finally {
@@ -119,6 +119,7 @@ export default function InstructorPage() {
       if (!response.ok) throw new Error(data.error || 'Failed to create course');
 
       setSnackbar({ message: 'Course created successfully!', type: 'success' });
+      invalidateCache('/api/courses');
       setShowCreateModal(false);
       setFormData({ title: '', description: '', is_paid: false, price: 0 });
       fetchCourses();
@@ -157,6 +158,7 @@ export default function InstructorPage() {
       if (!response.ok) throw new Error(data.error || 'Failed to update course');
 
       setSnackbar({ message: 'Course updated successfully!', type: 'success' });
+      invalidateCache('/api/courses');
       setShowEditModal(false);
       setEditingCourse(null);
       setFormData({ title: '', description: '', is_paid: false, price: 0 });

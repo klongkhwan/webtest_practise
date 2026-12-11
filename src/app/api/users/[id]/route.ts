@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, invalidateUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 
 // GET /api/users/[id]
 export async function GET(
@@ -14,11 +14,7 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('id, role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     // Users can view their own profile, admins can view any
     if (!currentUser || (currentUser.id !== id && currentUser.role !== 'ADMIN')) {
@@ -55,11 +51,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('id, role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
@@ -73,7 +65,10 @@ export async function PATCH(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await readJsonBody(request);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const allowedFields = isSelf && !isAdmin
       ? ['full_name', 'phone', 'avatar_url']
       : ['full_name', 'email', 'phone', 'avatar_url', 'role'];
@@ -89,6 +84,34 @@ export async function PATCH(
       return NextResponse.json({ error: 'No valid fields to update' }, { status: 400 });
     }
 
+    // Validate values
+    if ('role' in updates && !['STUDENT', 'INSTRUCTOR', 'ADMIN'].includes(updates.role as string)) {
+      return NextResponse.json({ error: 'Invalid role' }, { status: 400 });
+    }
+    if ('role' in updates && isSelf && updates.role !== 'ADMIN') {
+      // Prevent an admin from accidentally locking themselves out
+      return NextResponse.json({ error: 'You cannot remove your own admin role' }, { status: 400 });
+    }
+    if ('full_name' in updates) {
+      const name = typeof updates.full_name === 'string' ? updates.full_name.trim() : '';
+      if (name.length < 2 || name.length > 100) {
+        return NextResponse.json({ error: 'full_name must be 2-100 characters' }, { status: 400 });
+      }
+      updates.full_name = name;
+    }
+    if ('email' in updates && (typeof updates.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(updates.email))) {
+      return NextResponse.json({ error: 'Invalid email' }, { status: 400 });
+    }
+    for (const field of ['phone', 'avatar_url']) {
+      if (field in updates) {
+        const value = updates[field];
+        if (value !== null && typeof value !== 'string') {
+          return NextResponse.json({ error: `Invalid ${field}` }, { status: 400 });
+        }
+        updates[field] = typeof value === 'string' && value.trim() ? value.trim() : null;
+      }
+    }
+
     const { data: updatedUser, error } = await supabaseAdmin!
       .from('users')
       .update(updates)
@@ -97,7 +120,14 @@ export async function PATCH(
       .single();
 
     if (error) {
+      if (error.code === '23505') {
+        return NextResponse.json({ error: 'Email or phone is already in use' }, { status: 409 });
+      }
       return NextResponse.json({ error: 'Failed to update user' }, { status: 500 });
+    }
+
+    if (updatedUser?.auth_id) {
+      invalidateUserProfile(updatedUser.auth_id);
     }
 
     return NextResponse.json({ user: updatedUser });
@@ -120,11 +150,7 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('id, role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser || currentUser.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
@@ -134,13 +160,27 @@ export async function DELETE(
       return NextResponse.json({ error: 'Cannot delete yourself' }, { status: 400 });
     }
 
-    const { error } = await supabaseAdmin!
+    const { data: deleted, error } = await supabaseAdmin!
       .from('users')
       .delete()
-      .eq('id', id);
+      .eq('id', id)
+      .select('auth_id')
+      .maybeSingle();
 
     if (error) {
+      console.error('Delete user error:', error);
+      if (error.code === '23503') {
+        return NextResponse.json({ error: 'User still owns courses; reassign or delete them first' }, { status: 409 });
+      }
       return NextResponse.json({ error: 'Failed to delete user' }, { status: 500 });
+    }
+
+    if (!deleted) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    }
+
+    if (deleted.auth_id) {
+      invalidateUserProfile(deleted.auth_id);
     }
 
     return NextResponse.json({ message: 'User deleted' });

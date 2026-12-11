@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { canManageCourse, getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { createQuizSchema } from '@/lib/validation';
 
 // GET /api/quizzes?courseId=xxx - List quizzes for a course
@@ -44,23 +44,35 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser || (currentUser.role !== 'INSTRUCTOR' && currentUser.role !== 'ADMIN')) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = createQuizSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
         { error: 'Invalid input', details: validation.error.flatten() },
         { status: 400 }
       );
+    }
+
+    if (!(await canManageCourse(currentUser, validation.data.course_id))) {
+      return NextResponse.json({ error: 'Course not found or not authorized' }, { status: 403 });
+    }
+
+    // A lesson-linked quiz must belong to the same course
+    if (validation.data.lesson_id) {
+      const { data: lesson } = await supabaseAdmin!
+        .from('lessons')
+        .select('course_id')
+        .eq('id', validation.data.lesson_id)
+        .maybeSingle();
+      if (!lesson || lesson.course_id !== validation.data.course_id) {
+        return NextResponse.json({ error: 'Lesson does not belong to this course' }, { status: 400 });
+      }
     }
 
     const { data: quiz, error } = await supabaseAdmin!

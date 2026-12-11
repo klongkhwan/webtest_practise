@@ -6,11 +6,14 @@ import { useFetchOnce } from '@/hooks/useFetchOnce';
 import { useLayoutUser } from '@/components/AppLayout';
 import { Snackbar } from '@/components/Snackbar';
 import { FormInput } from '@/components/FormInput';
+import { getCachedData, fetchWithCache, invalidateCache } from '@/lib/cache';
 import type { Certificate } from '@/types/database';
 
 export default function ProfilePage() {
   const { user, setPageLoading } = useLayoutUser();
-  const [certificates, setCertificates] = useState<Certificate[]>([]);
+  const [certificates, setCertificates] = useState<Certificate[]>(() => {
+    return getCachedData<{ certificates: Certificate[] }>('/api/certificates')?.certificates || [];
+  });
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [snackbar, setSnackbar] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -19,11 +22,8 @@ export default function ProfilePage() {
 
   const fetchCertificates = async () => {
     try {
-      const response = await fetch('/api/certificates');
-      if (response.ok) {
-        const data = await response.json();
-        setCertificates(data.certificates || []);
-      }
+      const data = await fetchWithCache<{ certificates: Certificate[] }>('/api/certificates');
+      setCertificates(data.certificates || []);
     } catch (error) {
       console.error('Failed to fetch certificates:', error);
     } finally {
@@ -72,6 +72,10 @@ export default function ProfilePage() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Failed to update profile');
+      invalidateCache('/api/users');
+      if (user) {
+        localStorage.setItem('lms_user_cache', JSON.stringify({ ...user, ...formData }));
+      }
       setSnackbar({ message: 'Profile updated successfully!', type: 'success' });
     } catch (err: unknown) {
       setSnackbar({ message: err instanceof Error ? err.message : 'Failed to update profile', type: 'error' });

@@ -56,8 +56,15 @@ export default function LoginPage() {
         throw new Error(data.error || 'Invalid email or password');
       }
 
-      // Hard redirect to ensure session is set
-      window.location.href = '/dashboard';
+      if (data.user) {
+        try {
+          localStorage.setItem('lms_user_cache', JSON.stringify(data.user));
+        } catch {
+          // ignore
+        }
+      }
+
+      router.push('/dashboard');
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : 'Invalid email or password';
       setError(errorMessage);

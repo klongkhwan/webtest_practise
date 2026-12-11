@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useLayoutUser } from '@/components/AppLayout';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Snackbar } from '@/components/Snackbar';
+import { getCachedData, fetchWithCache, invalidateCache } from '@/lib/cache';
 import type { User, Course } from '@/types/database';
 
 type RoleFilter = '' | 'ADMIN' | 'INSTRUCTOR' | 'STUDENT';
@@ -13,8 +14,12 @@ type ActiveTab = 'users' | 'courses';
 
 export default function AdminPage() {
   const { user: currentUser, setPageLoading } = useLayoutUser();
-  const [users, setUsers] = useState<User[]>([]);
-  const [courses, setCourses] = useState<Course[]>([]);
+  const [users, setUsers] = useState<User[]>(() => {
+    return getCachedData<any>('/api/users')?.users || [];
+  });
+  const [courses, setCourses] = useState<Course[]>(() => {
+    return getCachedData<any>('/api/courses?status=DRAFT,PUBLISHED,ARCHIVED')?.courses || [];
+  });
   const [activeTab, setActiveTab] = useState<ActiveTab>('users');
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('');
@@ -36,11 +41,9 @@ export default function AdminPage() {
       const params = new URLSearchParams();
       if (searchVal.trim()) params.set('search', searchVal.trim());
       if (role) params.set('role', role);
-      const response = await fetch(`/api/users?${params.toString()}`);
-      if (response.ok) {
-        const data = await response.json();
-        setUsers(data.users || []);
-      }
+      const url = `/api/users${params.toString() ? `?${params.toString()}` : ''}`;
+      const data = await fetchWithCache<any>(url, { ttl: 15_000 });
+      setUsers(data.users || []);
     } catch (error) {
       console.error('Failed to fetch users:', error);
     } finally {
@@ -51,14 +54,11 @@ export default function AdminPage() {
   const fetchCourses = useCallback(async () => {
     setFetchingCourses(true);
     try {
-      const response = await fetch('/api/courses?status=DRAFT,PUBLISHED,ARCHIVED');
-      if (response.ok) {
-        const data = await response.json();
-        setCourses(data.courses || []);
-        const statusMap: Record<string, string> = {};
-        (data.courses || []).forEach((c: Course) => { statusMap[c.id] = c.status; });
-        setCourseStatus(statusMap);
-      }
+      const data = await fetchWithCache<any>('/api/courses?status=DRAFT,PUBLISHED,ARCHIVED', { ttl: 15_000 });
+      setCourses(data.courses || []);
+      const statusMap: Record<string, string> = {};
+      (data.courses || []).forEach((c: Course) => { statusMap[c.id] = c.status; });
+      setCourseStatus(statusMap);
     } catch (error) {
       console.error('Failed to fetch courses:', error);
     } finally {
@@ -110,6 +110,7 @@ export default function AdminPage() {
         throw new Error(data.error || 'Failed to update role');
       }
 
+      invalidateCache('/api/users');
       setSnackbar({ message: 'Role updated successfully!', type: 'success' });
       setEditingUser(null);
       fetchUsers();
@@ -125,6 +126,7 @@ export default function AdminPage() {
         const data = await response.json();
         throw new Error(data.error || 'Failed to delete user');
       }
+      invalidateCache('/api/users');
       setSnackbar({ message: 'User deleted successfully!', type: 'success' });
       setDeleteTarget(null);
       fetchUsers();
@@ -146,6 +148,7 @@ export default function AdminPage() {
         throw new Error(data.error || 'Failed to update course');
       }
 
+      invalidateCache('/api/courses');
       setSnackbar({ message: 'Course status updated!', type: 'success' });
       fetchCourses();
     } catch (err: unknown) {

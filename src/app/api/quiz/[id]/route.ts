@@ -14,8 +14,8 @@ export async function GET(
       .from('quizzes')
       .select(`
         *,
-        course:courses(*),
-        lesson:lessons(*),
+        course:courses(id, title),
+        lesson:lessons(id, title, course_id, course:courses(id, title)),
         questions:questions(
           *,
           choices:choices(*)
@@ -32,8 +32,23 @@ export async function GET(
       );
     }
 
+    // Strip answer keys and explanations: grading happens server-side in /api/quiz/submit
+    const questions = (quiz.questions || [])
+      .slice()
+      .sort((a: any, b: any) => (a.order_index ?? 0) - (b.order_index ?? 0))
+      .map((q: any) => {
+        const { explanation: _explanation, ...question } = q;
+        return {
+          ...question,
+          choices: (q.choices || [])
+            .slice()
+            .sort((a: any, b: any) => (a.order_index ?? 0) - (b.order_index ?? 0))
+            .map(({ is_correct: _isCorrect, ...choice }: any) => choice),
+        };
+      });
+
     return NextResponse.json({
-      quiz,
+      quiz: { ...quiz, questions },
     });
   } catch (error) {
     console.error('Quiz GET error:', error);

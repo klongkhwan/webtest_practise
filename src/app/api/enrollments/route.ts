@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { enrollSchema } from '@/lib/validation';
 
 // GET /api/enrollments - Get user's enrollments
@@ -12,11 +12,7 @@ export async function GET(request: NextRequest) {
     }
     
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('id')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
@@ -25,7 +21,7 @@ export async function GET(request: NextRequest) {
     // Get enrollments with course details
     const { data: enrollments, error } = await supabaseAdmin!
       .from('enrollments')
-      .select('*, course:courses(*, instructor:users(*), lessons(count))')
+      .select('*, course:courses(*, instructor:users(id,email,full_name), lessons(count))')
       .eq('user_id', user.id)
       .order('enrolled_at', { ascending: false });
     
@@ -57,18 +53,14 @@ export async function POST(request: NextRequest) {
     }
 
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = enrollSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(

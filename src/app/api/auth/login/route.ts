@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerClient, supabaseAdmin } from '@/lib/supabase/server';
+import { getServerClient, getUserProfile, supabaseAdmin } from '@/lib/supabase/server';
 
 export async function POST(request: NextRequest) {
   try {
@@ -91,13 +91,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Get user profile
-    const { data: user, error: userError } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authData.user.id)
-      .single();
+    const user = await getUserProfile(authData.user.id);
 
-    if (userError || !user) {
+    if (!user) {
       return NextResponse.json(
         { error: 'User profile not found' },
         { status: 404 }

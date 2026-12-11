@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useFetchOnce } from '@/hooks/useFetchOnce';
 import Link from 'next/link';
 import { useLayoutUser } from '@/components/AppLayout';
+import { getCachedData, fetchWithCache } from '@/lib/cache';
 import type { Enrollment } from '@/types/database';
 
 function DashboardContent() {
@@ -12,27 +13,23 @@ function DashboardContent() {
   const searchParams = useSearchParams();
   const celebrateCourseId = searchParams.get('celebrate');
 
-  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
-  const [certificates, setCertificates] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [enrollments, setEnrollments] = useState<Enrollment[]>(() => {
+    return getCachedData<{ enrollments: Enrollment[] }>('/api/enrollments')?.enrollments || [];
+  });
+  const [certificates, setCertificates] = useState<any[]>(() => {
+    return getCachedData<{ certificates: any[] }>('/api/certificates')?.certificates || [];
+  });
+  const [, setLoading] = useState(false);
 
   const fetchData = async () => {
     try {
-      // Fetch enrollments and certificates in parallel
-      const [enrollResp, certResp] = await Promise.all([
-        fetch('/api/enrollments'),
-        fetch('/api/certificates')
+      const [enrollData, certData] = await Promise.all([
+        fetchWithCache<{ enrollments: Enrollment[] }>('/api/enrollments'),
+        fetchWithCache<{ certificates: any[] }>('/api/certificates')
       ]);
 
-      if (enrollResp.ok) {
-        const data = await enrollResp.json();
-        setEnrollments(data.enrollments || []);
-      }
-
-      if (certResp.ok) {
-        const data = await certResp.json();
-        setCertificates(data.certificates || []);
-      }
+      if (enrollData?.enrollments) setEnrollments(enrollData.enrollments);
+      if (certData?.certificates) setCertificates(certData.certificates);
     } catch (error) {
       console.error('Failed to fetch dashboard data:', error);
     } finally {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, supabaseAdmin } from '@/lib/supabase/server';
 
 // GET /api/users - List users (admin only)
 export async function GET(request: NextRequest) {
@@ -10,21 +10,21 @@ export async function GET(request: NextRequest) {
     }
 
     // Check admin role
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser || currentUser.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const { searchParams } = new URL(request.url);
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '20');
-    const search = searchParams.get('search') || '';
-    const role = searchParams.get('role') || '';
+    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 20;
+    // Strip characters that have meaning in PostgREST filter syntax to prevent filter injection
+    const search = (searchParams.get('search') || '').replace(/[,()*%\\"]/g, ' ').trim().slice(0, 100);
+    const roleParam = (searchParams.get('role') || '').toUpperCase();
+    const role = ['STUDENT', 'INSTRUCTOR', 'ADMIN'].includes(roleParam) ? roleParam : '';
 
     let query = supabaseAdmin!
       .from('users')

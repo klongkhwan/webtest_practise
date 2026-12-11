@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, createContext, useContext } from 'react';
+import { useState, useEffect, useCallback, useMemo, createContext, useContext } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { supabaseClient } from '@/lib/supabase/client';
@@ -25,31 +25,20 @@ interface NavItem {
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [pageLoading, setPageLoading] = useState(true);
-  const [navigating, setNavigating] = useState(false);
-  const [showLoader, setShowLoader] = useState(true);
-  const loaderStartRef = useRef(0);
+  const [, setPageLoading] = useState(false);
+  const [, setNavigating] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
 
   const checkAuth = useCallback(async () => {
-    loaderStartRef.current = Date.now();
     try {
-      const { data: { user: authUser } } = await supabaseClient.auth.getUser();
-      if (!authUser) {
-        router.push('/login');
-        return;
-      }
-
       const response = await fetch('/api/auth/me');
       if (response.ok) {
         const data = await response.json();
         setUser(data.user);
-        // Update Cache
         localStorage.setItem('lms_user_cache', JSON.stringify(data.user));
       } else {
-        // Clear cache if API check fails
         localStorage.removeItem('lms_user_cache');
         setUser(null);
         router.push('/login');
@@ -62,7 +51,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   }, [router]);
 
   useEffect(() => {
-    // 1. Initial Load from Cache
+    // 1. Initial Load from Cache for immediate rendering
     const cachedUser = localStorage.getItem('lms_user_cache');
     if (cachedUser) {
       try {
@@ -75,42 +64,22 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       }
     }
 
-    // 2. Revalidate with Server
+    // 2. Revalidate with Server in background
     checkAuth();
   }, [checkAuth]);
 
   useEffect(() => {
     setNavigating(false);
-    setPageLoading(true);
+    setPageLoading(false);
   }, [pathname]);
 
-  useEffect(() => {
-    const handleClick = (e: MouseEvent) => {
-      const target = (e.target as HTMLElement).closest('a');
-      if (target && target.getAttribute('href')?.startsWith('/') && target.getAttribute('href') !== pathname) {
-        setNavigating(true);
-      }
-    };
-    document.addEventListener('click', handleClick);
-    return () => document.removeEventListener('click', handleClick);
-  }, [pathname]);
+  const isInitialLoading = loading && !user;
 
-  // Minimum 0.5s loader display + combine auth & page loading
-  const isLoading = loading || pageLoading || navigating;
-  useEffect(() => {
-    if (isLoading) {
-      if (!loaderStartRef.current) loaderStartRef.current = Date.now();
-      setShowLoader(true);
-    } else {
-      const elapsed = Date.now() - loaderStartRef.current;
-      const remaining = Math.max(0, 500 - elapsed);
-      const timer = setTimeout(() => {
-        setShowLoader(false);
-        loaderStartRef.current = 0;
-      }, remaining);
-      return () => clearTimeout(timer);
-    }
-  }, [isLoading]);
+  // Stable context value so consumers only re-render when user/loading actually change
+  const contextValue = useMemo(
+    () => ({ user, loading, setNavigating, setPageLoading }),
+    [user, loading]
+  );
 
   const handleLogout = async () => {
     await supabaseClient.auth.signOut();
@@ -178,7 +147,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <LayoutContext.Provider value={{ user, loading, setNavigating, setPageLoading }}>
+    <LayoutContext.Provider value={contextValue}>
       <div className="min-h-screen bg-slate-50">
         {/* Mobile sidebar overlay */}
         {sidebarOpen && (
@@ -211,7 +180,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 <Link
                   key={item.href}
                   href={item.href}
-                  onClick={() => { setSidebarOpen(false); setNavigating(true); }}
+                  prefetch={true}
+                  onClick={() => setSidebarOpen(false)}
                   className={`flex items-center gap-3 px-4 py-3 border-2 transition-all duration-200 text-[12px] font-mono font-bold tracking-widest uppercase ${isActive(item.href)
                       ? 'border-black bg-secondary-400 text-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] translate-x-1'
                       : 'border-transparent text-black hover:border-black hover:bg-slate-100 hover:translate-x-1'
@@ -272,12 +242,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
           {/* Page content */}
           <main className="relative">
-            {(isLoading || showLoader) && (
+            {isInitialLoading && (
               <div className="fixed inset-0 lg:left-72 z-40 bg-slate-50 flex items-center justify-center">
                 <div className="loader" />
               </div>
             )}
-            <div style={{ visibility: (isLoading || showLoader) ? 'hidden' : 'visible' }}>
+            <div>
               {children}
             </div>
           </main>

@@ -57,6 +57,7 @@ export function QuizView({ quizId, onCancel, onSuccess }: QuizViewProps) {
   };
 
   const goToNext = () => {
+    if (!currentQuestion) return;
     if (!answers[currentQuestion.id]) {
       setError('Please select an answer to continue.');
       return;
@@ -210,6 +211,16 @@ export function QuizView({ quizId, onCancel, onSuccess }: QuizViewProps) {
             )}
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (!currentQuestion) {
+    return (
+      <div className="w-full h-full min-h-[400px] flex flex-col items-center justify-center bg-white border-2 border-black shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] text-center p-8">
+        <h3 className="text-3xl font-serif text-black mb-4">No questions yet</h3>
+        <p className="text-slate-600 font-mono text-sm mb-10 max-w-sm mx-auto">This quiz has no questions. Please check back later.</p>
+        <button onClick={onCancel} className="px-8 py-3 bg-white text-black border-2 border-black hover:bg-black hover:text-white font-mono text-sm font-bold uppercase tracking-widest transition-all shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">Back to Lesson</button>
       </div>
     );
   }

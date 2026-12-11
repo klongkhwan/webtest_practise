@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile } from '@/lib/supabase/server';
 
 export async function GET(request: NextRequest) {
   try {
@@ -12,14 +12,9 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Get user profile (use admin to bypass RLS)
-    const { data: user, error: userError } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
-    if (userError || !user) {
+    if (!user) {
       return NextResponse.json(
         { error: 'User profile not found' },
         { status: 404 }

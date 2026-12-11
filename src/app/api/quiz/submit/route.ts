@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { submitQuizSchema } from '@/lib/validation';
 
 // POST /api/quiz/submit - Submit quiz answers
@@ -12,18 +12,14 @@ export async function POST(request: NextRequest) {
     }
     
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('id')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
     
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
     
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = submitQuizSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
@@ -39,7 +35,8 @@ export async function POST(request: NextRequest) {
       .from('quizzes')
       .select('*, questions(*, choices(*))')
       .eq('id', quiz_id)
-      .single();
+      .eq('is_published', true)
+      .maybeSingle();
     
     if (!quiz) {
       return NextResponse.json({ error: 'Quiz not found' }, { status: 404 });
@@ -53,9 +50,9 @@ export async function POST(request: NextRequest) {
     let maxScore = 0;
     const answerRecords = [];
     
-    for (const question of quiz.questions) {
+    for (const question of quiz.questions || []) {
       const userAnswer = answers.find(a => a.question_id === question.id);
-      const selectedChoice = question.choices.find(
+      const selectedChoice = (question.choices || []).find(
         (c: { id: string; is_correct: boolean }) => c.id === userAnswer?.selected_choice_id
       );
       

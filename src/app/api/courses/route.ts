@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
-import { createCourseSchema, updateCourseSchema } from '@/lib/validation';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
+import { createCourseSchema } from '@/lib/validation';
+
+const COURSE_STATUSES = ['DRAFT', 'PUBLISHED', 'ARCHIVED'];
+
+function toInt(value: string | null, fallback: number, min: number, max: number) {
+  const n = Number.parseInt(value ?? '', 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(n, min), max);
+}
 
 // GET /api/courses - List all published courses
 export async function GET(request: NextRequest) {
@@ -8,28 +16,28 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
 
     const status = searchParams.get('status') || 'PUBLISHED';
-    const limit = parseInt(searchParams.get('limit') || '20');
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const limit = toInt(searchParams.get('limit'), 20, 1, 100);
+    const offset = toInt(searchParams.get('offset'), 0, 0, 1_000_000);
 
-    // Check if user is instructor/admin to show all statuses
-    const authUser = await getAuthUser(request);
-
-    let userRole: string | null = null;
-    if (authUser) {
-      const { data: userProfile } = await supabaseAdmin!
-        .from('users')
-        .select('role')
-        .eq('auth_id', authUser.id)
-        .single();
-      userRole = userProfile?.role || null;
+    // Only verify role if non-published statuses are explicitly requested
+    let effectiveStatus = 'PUBLISHED';
+    if (status !== 'PUBLISHED') {
+      const authUser = await getAuthUser(request);
+      if (authUser) {
+        const userProfile = await getUserProfile(authUser.id);
+        if (userProfile?.role === 'INSTRUCTOR' || userProfile?.role === 'ADMIN') {
+          effectiveStatus = status;
+        }
+      }
     }
 
     // Use admin client to bypass RLS for course listing
     const client = supabaseAdmin!;
-    const effectiveStatus = (userRole === 'INSTRUCTOR' || userRole === 'ADMIN') ? status : 'PUBLISHED';
-
-    // Build query
-    const statuses = effectiveStatus.split(',');
+    const statuses = effectiveStatus
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => COURSE_STATUSES.includes(s));
+    if (statuses.length === 0) statuses.push('PUBLISHED');
     let query = client
       .from('courses')
       .select('*, instructor:users(id,email,full_name), lessons(count), enrollments(count)')
@@ -38,9 +46,11 @@ export async function GET(request: NextRequest) {
       .range(offset, offset + limit - 1);
 
     // Search filter
-    const search = searchParams.get('search');
+    // Escape LIKE wildcards so user input is matched literally
+    const search = searchParams.get('search')?.trim().slice(0, 100);
     if (search) {
-      query = query.ilike('title', `%${search}%`);
+      const escaped = search.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      query = query.ilike('title', `%${escaped}%`);
     }
 
     const { data: courses, error } = await query;
@@ -82,11 +92,7 @@ export async function POST(request: NextRequest) {
     }
     
     // Get user profile to check role
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
     
     if (!user || (user.role !== 'INSTRUCTOR' && user.role !== 'ADMIN')) {
       return NextResponse.json(
@@ -96,7 +102,7 @@ export async function POST(request: NextRequest) {
     }
     
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = createCourseSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(

@@ -1,17 +1,22 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useMemo } from 'react';
 import { useFetchOnce } from '@/hooks/useFetchOnce';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useLayoutUser } from '@/components/AppLayout';
+import { getCachedData, fetchWithCache } from '@/lib/cache';
 import type { Course, Enrollment } from '@/types/database';
 
 type EnrollFilter = 'ALL' | 'NOT_ENROLLED' | 'ENROLLED' | 'IN_PROGRESS' | 'COMPLETED';
 
 export default function CoursesPage() {
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [courses, setCourses] = useState<Course[]>(() => {
+    return getCachedData<{ courses: Course[] }>('/api/courses')?.courses || [];
+  });
+  const [enrollments, setEnrollments] = useState<Enrollment[]>(() => {
+    return getCachedData<{ enrollments: Enrollment[] }>('/api/enrollments')?.enrollments || [];
+  });
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<EnrollFilter>('ALL');
@@ -21,28 +26,32 @@ export default function CoursesPage() {
   const isInitialLoad = useRef(true);
 
   const fetchCourses = useCallback(async (search: string = '') => {
-    setFetching(true);
-    try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      const response = await fetch(`/api/courses?${params.toString()}`);
-      if (!response.ok) throw new Error('Failed to fetch courses');
-      const data = await response.json();
-      setCourses(data.courses || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'An error occurred');
-    } finally {
-      setFetching(false);
+    const trimmed = search.trim();
+    if (trimmed) {
+      setFetching(true);
+      try {
+        const params = new URLSearchParams({ search: trimmed });
+        const data = await fetchWithCache<{ courses: Course[] }>(`/api/courses?${params.toString()}`, { ttl: 15_000 });
+        setCourses(data.courses || []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'An error occurred');
+      } finally {
+        setFetching(false);
+      }
+    } else {
+      try {
+        const data = await fetchWithCache<{ courses: Course[] }>('/api/courses');
+        setCourses(data.courses || []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'An error occurred');
+      }
     }
   }, []);
 
   const fetchEnrollments = useCallback(async () => {
     try {
-      const response = await fetch('/api/enrollments');
-      if (response.ok) {
-        const data = await response.json();
-        setEnrollments(data.enrollments || []);
-      }
+      const data = await fetchWithCache<{ enrollments: Enrollment[] }>('/api/enrollments');
+      setEnrollments(data.enrollments || []);
     } catch (err) {
       console.error('Failed to fetch enrollments:', err);
     }
@@ -68,45 +77,57 @@ export default function CoursesPage() {
   };
 
   // Enrollment lookup helper
-  const getEnrollment = (courseId: string) => enrollments.find(e => e.course_id === courseId);
+  const enrollmentMap = useMemo(() => {
+    const map = new Map<string, Enrollment>();
+    for (const e of enrollments) {
+      map.set(e.course_id, e);
+    }
+    return map;
+  }, [enrollments]);
+
+  const getEnrollment = useCallback((courseId: string) => enrollmentMap.get(courseId), [enrollmentMap]);
 
   // Filter courses client-side based on enrollment status
-  const filteredCourses = courses.filter(course => {
-    const enrollment = getEnrollment(course.id);
-    switch (activeFilter) {
-      case 'NOT_ENROLLED':
-        return !enrollment;
-      case 'ENROLLED':
-        return !!enrollment;
-      case 'IN_PROGRESS':
-        return enrollment && enrollment.status === 'ACTIVE' && enrollment.progress_percent < 100;
-      case 'COMPLETED':
-        return enrollment && (enrollment.status === 'COMPLETED' || enrollment.progress_percent >= 100);
-      default:
-        return true;
-    }
-  });
+  const filteredCourses = useMemo(() => {
+    return courses.filter(course => {
+      const enrollment = enrollmentMap.get(course.id);
+      switch (activeFilter) {
+        case 'NOT_ENROLLED':
+          return !enrollment;
+        case 'ENROLLED':
+          return !!enrollment;
+        case 'IN_PROGRESS':
+          return enrollment && enrollment.status === 'ACTIVE' && enrollment.progress_percent < 100;
+        case 'COMPLETED':
+          return enrollment && (enrollment.status === 'COMPLETED' || enrollment.progress_percent >= 100);
+        default:
+          return true;
+      }
+    });
+  }, [courses, activeFilter, enrollmentMap]);
 
   // Counts for filter tabs
-  const enrolledIds = new Set(enrollments.map(e => e.course_id));
-  const notEnrolledCount = courses.filter(c => !enrolledIds.has(c.id)).length;
-  const enrolledCount = courses.filter(c => enrolledIds.has(c.id)).length;
-  const inProgressCount = courses.filter(c => {
-    const e = getEnrollment(c.id);
-    return e && e.status === 'ACTIVE' && e.progress_percent < 100;
-  }).length;
-  const completedCount = courses.filter(c => {
-    const e = getEnrollment(c.id);
-    return e && (e.status === 'COMPLETED' || e.progress_percent >= 100);
-  }).length;
+  const filterTabs = useMemo(() => {
+    const enrolledIds = new Set(enrollments.map(e => e.course_id));
+    const notEnrolledCount = courses.filter(c => !enrolledIds.has(c.id)).length;
+    const enrolledCount = courses.filter(c => enrolledIds.has(c.id)).length;
+    const inProgressCount = courses.filter(c => {
+      const e = enrollmentMap.get(c.id);
+      return e && e.status === 'ACTIVE' && e.progress_percent < 100;
+    }).length;
+    const completedCount = courses.filter(c => {
+      const e = enrollmentMap.get(c.id);
+      return e && (e.status === 'COMPLETED' || e.progress_percent >= 100);
+    }).length;
 
-  const filterTabs: { key: EnrollFilter; label: string; count?: number }[] = [
-    { key: 'ALL', label: 'All' },
-    { key: 'NOT_ENROLLED', label: 'Not Enrolled', count: notEnrolledCount },
-    { key: 'ENROLLED', label: 'Enrolled', count: enrolledCount },
-    { key: 'IN_PROGRESS', label: 'In Progress', count: inProgressCount },
-    { key: 'COMPLETED', label: 'Completed', count: completedCount },
-  ];
+    return [
+      { key: 'ALL' as EnrollFilter, label: 'All' },
+      { key: 'NOT_ENROLLED' as EnrollFilter, label: 'Not Enrolled', count: notEnrolledCount },
+      { key: 'ENROLLED' as EnrollFilter, label: 'Enrolled', count: enrolledCount },
+      { key: 'IN_PROGRESS' as EnrollFilter, label: 'In Progress', count: inProgressCount },
+      { key: 'COMPLETED' as EnrollFilter, label: 'Completed', count: completedCount },
+    ];
+  }, [courses, enrollments, enrollmentMap]);
 
   const getEnrollmentBadge = (courseId: string) => {
     const enrollment = getEnrollment(courseId);

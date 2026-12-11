@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { canManageCourse, getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { createLessonSchema } from '@/lib/validation';
 
 // GET /api/lessons?courseId=xxx - List lessons for a course
@@ -30,7 +30,20 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ lessons });
+    // Full lesson bodies are only for the course owner/admin; others get metadata
+    // (plus content of free lessons) so paid content is not exposed publicly.
+    const authUser = await getAuthUser(request);
+    const user = authUser ? await getUserProfile(authUser.id) : null;
+    const canManage = await canManageCourse(user, courseId);
+    const safeLessons = canManage
+      ? lessons
+      : (lessons || []).map((l: any) => ({
+          ...l,
+          content: l.is_free ? l.content : null,
+          video_url: l.is_free ? l.video_url : null,
+        }));
+
+    return NextResponse.json({ lessons: safeLessons });
   } catch (error) {
     console.error('Lessons GET error:', error);
     return NextResponse.json(
@@ -50,18 +63,14 @@ export async function POST(request: NextRequest) {
     }
 
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = createLessonSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(

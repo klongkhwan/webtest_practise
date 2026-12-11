@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 
 // GET /api/certificates - Get user's certificates
 export async function GET(request: NextRequest) {
@@ -9,11 +9,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('id')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
@@ -44,18 +40,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('id, full_name')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    const body = await request.json();
-    const { enrollment_id } = body;
+    const body = await readJsonBody(request);
+    const enrollment_id = body?.enrollment_id;
 
     if (!enrollment_id) {
       return NextResponse.json({ error: 'enrollment_id is required' }, { status: 400 });

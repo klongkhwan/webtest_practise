@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { updateCourseSchema } from '@/lib/validation';
 
 // GET /api/courses/[id] - Get course details with lessons
@@ -10,17 +10,22 @@ export async function GET(
   try {
     const { id } = await params;
 
-    // Use admin client to bypass RLS for course data
-    const { data: course, error } = await supabaseAdmin!
-      .from('courses')
-      .select(`
-        *,
-        instructor:users(id,email,full_name),
-        lessons(*, quiz:quizzes(*, questions(count))),
-        enrollments(count)
-      `)
-      .eq('id', id)
-      .single();
+    // Fetch course and auth user in parallel
+    const [courseResult, authUser] = await Promise.all([
+      supabaseAdmin!
+        .from('courses')
+        .select(`
+          *,
+          instructor:users(id,email,full_name),
+          lessons(*, quiz:quizzes(*, questions(count))),
+          enrollments(count)
+        `)
+        .eq('id', id)
+        .single(),
+      getAuthUser(request)
+    ]);
+
+    const { data: course, error } = courseResult;
 
     if (error || !course) {
       return NextResponse.json(
@@ -29,50 +34,68 @@ export async function GET(
       );
     }
 
-    // Check if user is enrolled (for paid courses)
-    const authUser = await getAuthUser(request);
     let enrollment = null;
-    let userData = null;
     let lessonProgresses: any[] = [];
+    let canManage = false;
+
+    if (Array.isArray(course.lessons)) {
+      course.lessons.sort((a: any, b: any) => (a.order_index ?? 0) - (b.order_index ?? 0));
+    }
 
     if (authUser) {
-      const { data: user } = await supabaseAdmin!
-        .from('users')
-        .select('id, role')
-        .eq('auth_id', authUser.id)
-        .single();
-        
-      userData = user;
+      const user = await getUserProfile(authUser.id);
 
       if (user) {
-        const { data: enrollData } = await supabaseAdmin!
-          .from('enrollments')
-          .select('*')
-          .eq('user_id', user.id)
-          .eq('course_id', id)
-          .single();
-        enrollment = enrollData;
+        canManage = user.role === 'ADMIN' || course.created_by === user.id;
+        const lessonIds = (course.lessons && course.lessons.length > 0)
+          ? course.lessons.map((l: any) => l.id)
+          : [];
 
-        // Fetch progress for all lessons in this course
-        if (course.lessons && course.lessons.length > 0) {
-          const lessonIds = course.lessons.map((l: any) => l.id);
-          const { data: progressData } = await supabaseAdmin!
-            .from('lesson_progress')
+        // Fetch enrollment and lesson progress in parallel
+        const [enrollRes, progressRes] = await Promise.all([
+          supabaseAdmin!
+            .from('enrollments')
             .select('*')
             .eq('user_id', user.id)
-            .in('lesson_id', lessonIds);
-            
-          if (progressData) {
-            lessonProgresses = progressData;
-          }
+            .eq('course_id', id)
+            .maybeSingle(),
+          lessonIds.length > 0
+            ? supabaseAdmin!
+                .from('lesson_progress')
+                .select('*')
+                .eq('user_id', user.id)
+                .in('lesson_id', lessonIds)
+            : Promise.resolve({ data: [] })
+        ]);
+
+        enrollment = enrollRes.data || null;
+        if (progressRes.data) {
+          lessonProgresses = progressRes.data;
         }
       }
     }
 
-    return NextResponse.json({ 
+    // Non-published courses are only visible to their owner/admin or already-enrolled students
+    if (course.status !== 'PUBLISHED' && !canManage && !enrollment) {
+      return NextResponse.json({ error: 'Course not found' }, { status: 404 });
+    }
+
+    const hasAccess = enrollment?.status === 'ACTIVE' || enrollment?.status === 'COMPLETED';
+
+    // The overview only needs lesson metadata; don't leak paid lesson bodies
+    // or quiz answer data to users without access.
+    if (!canManage && Array.isArray(course.lessons)) {
+      course.lessons = course.lessons.map((l: any) => ({
+        ...l,
+        content: hasAccess || l.is_free ? l.content : null,
+        video_url: hasAccess || l.is_free ? l.video_url : null,
+      }));
+    }
+
+    return NextResponse.json({
       course,
       enrollment,
-      hasAccess: enrollment?.status === 'ACTIVE',
+      hasAccess,
       lessonProgresses,
     });
   } catch (error) {
@@ -99,11 +122,7 @@ export async function PATCH(
     }
 
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
@@ -128,7 +147,7 @@ export async function PATCH(
     }
     
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = updateCourseSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
@@ -209,11 +228,7 @@ export async function DELETE(
     }
 
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });

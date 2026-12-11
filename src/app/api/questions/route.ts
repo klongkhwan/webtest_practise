@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { canManageQuestion, canManageQuiz, getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { createQuestionSchema } from '@/lib/validation';
 
 // GET /api/questions?quizId= - Get questions for a quiz
@@ -12,6 +12,12 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const quizId = searchParams.get('quizId');
+
+    // This endpoint returns answer keys (is_correct), so only the quiz's course owner/admin may read it
+    const currentUser = await getUserProfile(authUser.id);
+    if (quizId && !(await canManageQuiz(currentUser, quizId))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
     if (quizId) {
       // Get quiz with questions and choices
@@ -29,7 +35,8 @@ export async function GET(request: NextRequest) {
         .from('questions')
         .select('*, choices(*)')
         .eq('quiz_id', quizId)
-        .order('order_index');
+        .order('order_index')
+        .order('order_index', { referencedTable: 'choices' });
 
       if (qError) {
         return NextResponse.json({ error: 'Failed to fetch questions' }, { status: 500 });
@@ -53,29 +60,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('id, role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser || (currentUser.role !== 'INSTRUCTOR' && currentUser.role !== 'ADMIN')) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await readJsonBody(request);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
 
     // Check if creating choices (has question_id + choices array)
     if (body.question_id && body.choices) {
       const { question_id, choices } = body;
 
+      const validChoices = Array.isArray(choices) && choices.length > 0 && choices.every(
+        (c: any) => c && typeof c.text === 'string' && c.text.trim() && c.text.length <= 500 && typeof c.is_correct === 'boolean'
+      );
+      if (!validChoices) {
+        return NextResponse.json({ error: 'Invalid choices' }, { status: 400 });
+      }
+
+      if (!(await canManageQuestion(currentUser, question_id))) {
+        return NextResponse.json({ error: 'Question not found or not authorized' }, { status: 403 });
+      }
+
       const { data: newChoices, error } = await supabaseAdmin!
         .from('choices')
         .insert(choices.map((c: { text: string; is_correct: boolean; order_index: number }, i: number) => ({
           question_id,
-          text: c.text,
+          text: c.text.trim(),
           is_correct: c.is_correct,
-          order_index: c.order_index ?? i,
+          order_index: typeof c.order_index === 'number' ? c.order_index : i,
         })))
         .select();
 
@@ -97,6 +114,10 @@ export async function POST(request: NextRequest) {
     }
 
     const { quiz_id, question, explanation, points } = validation.data;
+
+    if (!(await canManageQuiz(currentUser, quiz_id))) {
+      return NextResponse.json({ error: 'Quiz not found or not authorized' }, { status: 403 });
+    }
 
     // Get next order index
     const { count } = await supabaseAdmin!

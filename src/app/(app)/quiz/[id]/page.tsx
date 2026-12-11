@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { useFetchOnce } from '@/hooks/useFetchOnce';
 import { useLayoutUser } from '@/components/AppLayout';
 import { Breadcrumb } from '@/components/Breadcrumb';
+import { getCachedData, fetchWithCache, invalidateCache } from '@/lib/cache';
 import type { Quiz, Question, Choice, QuizAttempt } from '@/types/database';
 
 export default function QuizPage() {
@@ -14,10 +15,11 @@ export default function QuizPage() {
   const { user: currentUser, setPageLoading } = useLayoutUser();
   const isInitialLoad = useRef(true);
 
-  const [quiz, setQuiz] = useState<Quiz | null>(null);
+  const cached = getCachedData<any>(`/api/quiz/${quizId}`);
+  const [quiz, setQuiz] = useState<Quiz | null>(() => cached?.quiz || null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [attempts, setAttempts] = useState<QuizAttempt[]>([]);
-  const [canAttempt, setCanAttempt] = useState(true);
+  const [attempts, setAttempts] = useState<QuizAttempt[]>(() => cached?.attempts || []);
+  const [canAttempt, setCanAttempt] = useState(() => cached?.canAttempt ?? true);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<{
     score: number;
@@ -29,14 +31,10 @@ export default function QuizPage() {
 
   const fetchQuiz = useCallback(async () => {
     try {
-      const response = await fetch(`/api/quiz/${quizId}`);
-      if (!response.ok) {
-        throw new Error('Quiz not found');
-      }
-      const data = await response.json();
+      const data = await fetchWithCache<any>(`/api/quiz/${quizId}`, { ttl: 60_000 });
       setQuiz(data.quiz);
       setAttempts(data.attempts || []);
-      setCanAttempt(data.canAttempt);
+      setCanAttempt(data.canAttempt ?? true);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'An error occurred';
       setError(message);
@@ -92,7 +90,11 @@ export default function QuizPage() {
         percentage: data.percentage,
         isPassed: data.isPassed,
       });
-      setAttempts((prev) => [data.attempt, ...prev]);
+      invalidateCache(`/api/quiz/${quizId}`);
+      invalidateCache('/api/courses');
+      if (data.attempt) {
+        setAttempts((prev) => [data.attempt, ...prev]);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'An error occurred';
       setError(message);
@@ -210,8 +212,8 @@ export default function QuizPage() {
         <div className="flex items-center gap-4 text-sm text-slate-400 font-medium">
           <span>{quiz.questions?.length || 0} questions</span>
           <span>Pass: {quiz.passing_score}%</span>
-          {quiz.time_limit_minutes && <span>Time: {quiz.time_limit_minutes} min</span>}
-          <span>Attempts: {quiz.max_attempts}</span>
+          {quiz.time_limit_minutes ? <span>Time: {quiz.time_limit_minutes} min</span> : null}
+          {quiz.max_attempts ? <span>Attempts: {quiz.max_attempts}</span> : null}
         </div>
       </div>
 

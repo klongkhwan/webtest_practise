@@ -7,6 +7,7 @@ import Image from 'next/image';
 import { useParams, useRouter } from 'next/navigation';
 import { useLayoutUser } from '@/components/AppLayout';
 import { Breadcrumb } from '@/components/Breadcrumb';
+import { getCachedData, fetchWithCache, invalidateCache } from '@/lib/cache';
 import type { Course, Enrollment, Lesson } from '@/types/database';
 
 export default function CourseDetailPage() {
@@ -14,23 +15,20 @@ export default function CourseDetailPage() {
   const router = useRouter();
   const courseId = params.id as string;
 
-  const [course, setCourse] = useState<Course | null>(null);
-  const [lessons, setLessons] = useState<Lesson[]>([]);
-  const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
+  const cached = getCachedData<any>(`/api/courses/${courseId}`);
+  const [course, setCourse] = useState<Course | null>(() => cached?.course || null);
+  const [lessons, setLessons] = useState<Lesson[]>(() => cached?.course?.lessons || []);
+  const [enrollment, setEnrollment] = useState<Enrollment | null>(() => cached?.enrollment || null);
   const { user: currentUser, setPageLoading } = useLayoutUser();
-  const [hasAccess, setHasAccess] = useState(false);
+  const [hasAccess, setHasAccess] = useState(() => !!cached?.hasAccess);
   const [enrolling, setEnrolling] = useState(false);
-  const [lessonProgresses, setLessonProgresses] = useState<any[]>([]);
+  const [lessonProgresses, setLessonProgresses] = useState<any[]>(() => cached?.lessonProgresses || []);
   const [certificate, setCertificate] = useState<any>(null);
   const [error, setError] = useState('');
 
   const fetchCourseDetails = async () => {
     try {
-      const response = await fetch(`/api/courses/${courseId}`);
-      if (!response.ok) {
-        throw new Error('Course not found');
-      }
-      const data = await response.json();
+      const data = await fetchWithCache<any>(`/api/courses/${courseId}`);
       setCourse(data.course);
       setEnrollment(data.enrollment);
       setHasAccess(data.hasAccess);
@@ -39,18 +37,18 @@ export default function CourseDetailPage() {
 
       // Fetch certificate if completed
       if (data.enrollment?.progress_percent === 100) {
-        const certResp = await fetch('/api/certificates');
-        if (certResp.ok) {
-          const certData = await certResp.json();
-          const cert = certData.certificates.find((c: any) => c.course_id === courseId);
+        try {
+          const certData = await fetchWithCache<any>('/api/certificates');
+          const cert = certData.certificates?.find((c: any) => c.course_id === courseId);
           setCertificate(cert);
+        } catch {
+          // ignore cert fetch failure
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'An error occurred';
       setError(message);
     } finally {
-      // loading handled by AppLayout
       setPageLoading(false);
     }
   };
@@ -85,6 +83,10 @@ export default function CourseDetailPage() {
         throw new Error(data.error || 'Failed to enroll');
       }
 
+      invalidateCache('/api/enrollments');
+      invalidateCache('/api/courses');
+      invalidateCache(`/api/courses/${courseId}`);
+
       setEnrollment(data.enrollment);
       setHasAccess(true);
     } catch (err) {
@@ -96,6 +98,8 @@ export default function CourseDetailPage() {
   };
 
   if (!course) {
+    // Still loading: render nothing (layout shows the loader) instead of a false "not found"
+    if (!error) return null;
     return (
       <div className="page-container text-center">
         <div className="bg-white border-2 border-black p-16 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] max-w-lg mx-auto mt-20">

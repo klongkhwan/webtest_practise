@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { markLessonCompleteSchema } from '@/lib/validation';
 
 // POST /api/progress - Mark lesson as complete
@@ -12,18 +12,14 @@ export async function POST(request: NextRequest) {
     }
     
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('id')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
     
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
     
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = markLessonCompleteSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
@@ -40,8 +36,8 @@ export async function POST(request: NextRequest) {
       .select('*')
       .eq('user_id', user.id)
       .eq('course_id', course_id)
-      .eq('status', 'ACTIVE')
-      .single();
+      .in('status', ['ACTIVE', 'COMPLETED'])
+      .maybeSingle();
     
     if (!enrollment) {
       return NextResponse.json(
@@ -53,12 +49,20 @@ export async function POST(request: NextRequest) {
     // Check if the lesson has a quiz, and if so, check if they passed it
     const { data: lessonData } = await supabaseAdmin!
       .from('lessons')
-      .select('*, quiz:quizzes(*)')
+      .select('id, course_id, quiz:quizzes(id, is_published)')
       .eq('id', lesson_id)
-      .single();
+      .maybeSingle();
 
-    if (lessonData && lessonData.quiz && lessonData.quiz.length > 0) {
-      const quizObj = lessonData.quiz[0];
+    // The lesson must exist and belong to the given course, otherwise progress could be
+    // credited to the wrong course (the DB trigger counts progress rows by course_id)
+    if (!lessonData || lessonData.course_id !== course_id) {
+      return NextResponse.json({ error: 'Lesson not found in this course' }, { status: 404 });
+    }
+
+    // Only published quizzes gate completion: students cannot open unpublished ones
+    const publishedQuizzes = ((lessonData.quiz as any[]) || []).filter((q) => q.is_published);
+    if (publishedQuizzes.length > 0) {
+      const quizObj = publishedQuizzes[0];
       const { data: passAttempt } = await supabaseAdmin!
         .from('quiz_attempts')
         .select('id')
@@ -108,12 +112,15 @@ export async function POST(request: NextRequest) {
 
     // Auto-generate certificate if course completed
     let certificate = null;
-    if (updatedEnrollment && updatedEnrollment.progress_percent >= 100 && updatedEnrollment.status === 'ACTIVE') {
-      // Update enrollment status to COMPLETED
-      await supabaseAdmin!
-        .from('enrollments')
-        .update({ status: 'COMPLETED', completed_at: new Date().toISOString() })
-        .eq('id', enrollment.id);
+    if (updatedEnrollment && updatedEnrollment.progress_percent >= 100) {
+      // The DB trigger normally marks the enrollment COMPLETED; do it here if it did not
+      if (updatedEnrollment.status !== 'COMPLETED') {
+        await supabaseAdmin!
+          .from('enrollments')
+          .update({ status: 'COMPLETED', completed_at: new Date().toISOString() })
+          .eq('id', enrollment.id);
+        updatedEnrollment.status = 'COMPLETED';
+      }
 
       // Check if certificate already exists
       const { data: existingCert } = await supabaseAdmin!
@@ -123,7 +130,9 @@ export async function POST(request: NextRequest) {
         .eq('course_id', course_id)
         .maybeSingle();
 
-      if (!existingCert) {
+      if (existingCert) {
+        certificate = existingCert;
+      } else {
         const certNumber = `CERT-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
         const { data: newCert } = await supabaseAdmin!
           .from('certificates')

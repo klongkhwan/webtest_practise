@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { canManageQuestion, getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 
 // PATCH /api/questions/[id] - Update question and choices
 export async function PATCH(
@@ -14,18 +14,40 @@ export async function PATCH(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser || (currentUser.role !== 'INSTRUCTOR' && currentUser.role !== 'ADMIN')) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    if (!(await canManageQuestion(currentUser, id))) {
+      return NextResponse.json({ error: 'Question not found or not authorized' }, { status: 403 });
+    }
+
+    const body = await readJsonBody(request);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const { question, explanation, points, choices } = body;
+
+    if (question !== undefined && (typeof question !== 'string' || question.trim().length < 1 || question.length > 1000)) {
+      return NextResponse.json({ error: 'Invalid question text' }, { status: 400 });
+    }
+    if (points !== undefined && (typeof points !== 'number' || points < 1 || points > 100)) {
+      return NextResponse.json({ error: 'points must be between 1 and 100' }, { status: 400 });
+    }
+    if (choices !== undefined) {
+      const validChoices = Array.isArray(choices) && choices.every(
+        (c: any) => c && typeof c.text === 'string' && c.text.length <= 500 && typeof c.is_correct === 'boolean'
+      );
+      if (!validChoices) {
+        return NextResponse.json({ error: 'Invalid choices' }, { status: 400 });
+      }
+      const nonEmpty = choices.filter((c: { text: string }) => c.text.trim());
+      if (nonEmpty.length < 2 || !nonEmpty.some((c: { is_correct: boolean }) => c.is_correct)) {
+        return NextResponse.json({ error: 'Provide at least 2 choices with one correct answer' }, { status: 400 });
+      }
+    }
 
     // Update question
     const updateData: Record<string, unknown> = {};
@@ -47,18 +69,23 @@ export async function PATCH(
 
     // Update choices if provided
     if (choices && Array.isArray(choices)) {
-      // Delete existing choices
-      await supabaseAdmin!
+      // Delete existing choices (validated above, so the replacement set is never empty)
+      const { error: deleteError } = await supabaseAdmin!
         .from('choices')
         .delete()
         .eq('question_id', id);
+
+      if (deleteError) {
+        console.error('Delete old choices error:', deleteError);
+        return NextResponse.json({ error: 'Failed to update choices' }, { status: 500 });
+      }
 
       // Insert new choices
       const choicesPayload = choices
         .filter((c: { text: string }) => c.text?.trim())
         .map((c: { text: string; is_correct: boolean }, i: number) => ({
           question_id: id,
-          text: c.text,
+          text: c.text.trim(),
           is_correct: c.is_correct,
           order_index: i,
         }));
@@ -95,14 +122,14 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { data: currentUser } = await supabaseAdmin!
-      .from('users')
-      .select('role')
-      .eq('auth_id', authUser.id)
-      .single();
+    const currentUser = await getUserProfile(authUser.id);
 
     if (!currentUser || (currentUser.role !== 'INSTRUCTOR' && currentUser.role !== 'ADMIN')) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    if (!(await canManageQuestion(currentUser, id))) {
+      return NextResponse.json({ error: 'Question not found or not authorized' }, { status: 403 });
     }
 
     const { error } = await supabaseAdmin!

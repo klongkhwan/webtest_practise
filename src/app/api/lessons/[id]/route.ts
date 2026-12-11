@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, readJsonBody, supabaseAdmin } from '@/lib/supabase/server';
 import { updateLessonSchema } from '@/lib/validation';
 
 // GET /api/lessons/[id] - Get lesson details with progress
@@ -10,31 +10,36 @@ export async function GET(
   try {
     const { id } = await params;
 
-    // Get lesson details with minimal course payload for lesson page
-    const { data: lesson, error } = await supabaseAdmin!
-      .from('lessons')
-      .select(`
-        id,
-        course_id,
-        title,
-        content,
-        video_url,
-        order_index,
-        is_free,
-        duration_minutes,
-        created_at,
-        updated_at,
-        course:courses(
+    // Fetch lesson and auth user in parallel
+    const [lessonResult, authUser] = await Promise.all([
+      supabaseAdmin!
+        .from('lessons')
+        .select(`
           id,
+          course_id,
           title,
-          is_paid,
-          price,
-          lessons(id,title,order_index,is_free,duration_minutes)
-        ),
-        quiz:quizzes(*, questions(*, choices(*)))
-      `)
-      .eq('id', id)
-      .single();
+          content,
+          video_url,
+          order_index,
+          is_free,
+          duration_minutes,
+          created_at,
+          updated_at,
+          course:courses(
+            id,
+            title,
+            is_paid,
+            price,
+            lessons(id,title,order_index,is_free,duration_minutes)
+          ),
+          quiz:quizzes(id, title, passing_score, is_published)
+        `)
+        .eq('id', id)
+        .single(),
+      getAuthUser(request)
+    ]);
+
+    const { data: lesson, error } = lessonResult;
 
     if (error || !lesson) {
       return NextResponse.json(
@@ -43,96 +48,82 @@ export async function GET(
       );
     }
 
+    // Lessons from a nested relation are unordered; sort so prev/next navigation is correct
+    const courseRel = lesson.course as any;
+    if (courseRel && Array.isArray(courseRel.lessons)) {
+      courseRel.lessons.sort((a: any, b: any) => (a.order_index ?? 0) - (b.order_index ?? 0));
+    }
 
-    // Get user progress for this lesson
-    const authUser = await getAuthUser(request);
+    // Students can only take published quizzes, so expose only those
+    // (an unpublished quiz would otherwise block lesson completion)
+    const quizList = (Array.isArray(lesson.quiz) ? lesson.quiz : lesson.quiz ? [lesson.quiz] : [])
+      .filter((q: any) => q.is_published);
+    (lesson as any).quiz = quizList;
+
     let progress = null;
     let enrollment = null;
     let quizPassed = false;
     let lessonProgresses: any[] = [];
+    let courseAccessible = false;
 
     if (authUser) {
-      const { data: user } = await supabaseAdmin!
-        .from('users')
-        .select('id')
-        .eq('auth_id', authUser.id)
-        .single();
+      // Cached user profile
+      const user = await getUserProfile(authUser.id);
 
       if (user) {
-        // Get progress for current lesson
-        const { data: progressData } = await supabaseAdmin!
-          .from('lesson_progress')
-          .select('*')
-          .eq('user_id', user.id)
-          .eq('lesson_id', id)
-          .single();
-        progress = progressData;
+        // Reuse lessons already included in course relation
+        const courseLessons = (lesson.course as any)?.lessons || [];
+        const lessonIds = courseLessons.length > 0 
+          ? courseLessons.map((l: any) => l.id) 
+          : [id];
 
-        // Get progress for ALL lessons in this course
-        const { data: courseLessonRows } = await supabaseAdmin!
-          .from('lessons')
-          .select('id')
-          .eq('course_id', lesson.course_id);
+        const quizObj = quizList[0];
 
-        const lessonIds = (courseLessonRows || []).map((l: any) => l.id);
-        if (lessonIds.length > 0) {
-          const { data: allProgressData } = await supabaseAdmin!
+        // Fetch enrollment, all lesson progress, and quiz attempt in parallel
+        const [enrollRes, progressRes, passAttemptRes] = await Promise.all([
+          supabaseAdmin!
+            .from('enrollments')
+            .select('*')
+            .eq('user_id', user.id)
+            .eq('course_id', lesson.course_id)
+            .maybeSingle(),
+          supabaseAdmin!
             .from('lesson_progress')
             .select('*')
             .eq('user_id', user.id)
-            .in('lesson_id', lessonIds);
+            .in('lesson_id', lessonIds),
+          quizObj
+            ? supabaseAdmin!
+                .from('quiz_attempts')
+                .select('id, is_passed')
+                .eq('user_id', user.id)
+                .eq('quiz_id', quizObj.id)
+                .eq('is_passed', true)
+                .limit(1)
+            : Promise.resolve({ data: [] })
+        ]);
 
-          if (allProgressData) {
-            lessonProgresses = allProgressData;
-          }
+        enrollment = enrollRes.data || null;
+        lessonProgresses = progressRes.data || [];
+        progress = lessonProgresses.find((p: any) => p.lesson_id === id) || null;
+
+        if (passAttemptRes.data && passAttemptRes.data.length > 0) {
+          quizPassed = true;
         }
 
-        // Get enrollment
-        const { data: enrollData } = await supabaseAdmin!
-          .from('enrollments')
-          .select('*')
-          .eq('user_id', user.id)
-          .eq('course_id', lesson.course_id)
-          .single();
-        enrollment = enrollData;
-        
-        // Check quiz passed status if lesson has quiz
-        const quizObj = Array.isArray(lesson.quiz) ? lesson.quiz[0] : lesson.quiz;
-        if (quizObj) {
-          const { data: passAttempt } = await supabaseAdmin!
-            .from('quiz_attempts')
-            .select('id, is_passed')
-            .eq('user_id', user.id)
-            .eq('quiz_id', quizObj.id)
-            .eq('is_passed', true)
-            .limit(1);
-            
-          if (passAttempt && passAttempt.length > 0) {
-            quizPassed = true;
-          }
-        }
-      }
-    }
-
-    // Check role based access
-    let courseAccessible = false;
-    
-    if (authUser) {
-      const { data: user } = await supabaseAdmin!
-        .from('users')
-        .select('*')
-        .eq('auth_id', authUser.id)
-        .single();
-
-      if (user) {
         courseAccessible = enrollment?.status === 'ACTIVE' || enrollment?.status === 'COMPLETED';
       }
     }
 
     const hasAccess = lesson.is_free || courseAccessible;
 
+    // Never send paid lesson content to users who have no access to it
+    const lessonPayload = hasAccess
+      ? lesson
+      : { ...lesson, content: null, video_url: null };
+
     return NextResponse.json({
-      lesson,
+      lesson: lessonPayload,
       progress,
       enrollment,
       courseAccessible,
@@ -164,11 +155,7 @@ export async function PATCH(
     }
 
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
@@ -193,7 +180,7 @@ export async function PATCH(
     }
 
     // Validate input
-    const body = await request.json();
+    const body = await readJsonBody(request);
     const validation = updateLessonSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
@@ -281,11 +268,7 @@ export async function DELETE(
     }
 
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('*')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });

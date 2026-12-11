@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAuthUser, supabaseAdmin } from '@/lib/supabase/server';
+import { getAuthUser, getUserProfile, supabaseAdmin } from '@/lib/supabase/server';
 
 // GET /api/progress/[courseId] - Get progress for a course
 export async function GET(
@@ -16,22 +16,27 @@ export async function GET(
     }
     
     // Get user profile
-    const { data: user } = await supabaseAdmin!
-      .from('users')
-      .select('id')
-      .eq('auth_id', authUser.id)
-      .single();
+    const user = await getUserProfile(authUser.id);
     
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
     
-    // Validate course exists
-    const { data: course, error: courseError } = await supabaseAdmin!
-      .from('courses')
-      .select('id')
-      .eq('id', courseId)
-      .maybeSingle();
+    // Validate course exists and load enrollment in parallel
+    const [courseRes, enrollmentRes] = await Promise.all([
+      supabaseAdmin!
+        .from('courses')
+        .select('id')
+        .eq('id', courseId)
+        .maybeSingle(),
+      supabaseAdmin!
+        .from('enrollments')
+        .select('*')
+        .eq('user_id', user.id)
+        .eq('course_id', courseId)
+        .maybeSingle(),
+    ]);
+    const { data: course, error: courseError } = courseRes;
 
     if (courseError) {
       console.error('Course lookup error:', courseError);
@@ -48,13 +53,7 @@ export async function GET(
       );
     }
 
-    // Get enrollment with progress
-    const { data: enrollment, error: enrollmentError } = await supabaseAdmin!
-      .from('enrollments')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('course_id', courseId)
-      .maybeSingle();
+    const { data: enrollment, error: enrollmentError } = enrollmentRes;
 
     if (enrollmentError) {
       console.error('Enrollment lookup error:', enrollmentError);
@@ -74,12 +73,19 @@ export async function GET(
       );
     }
 
-    // Get all lesson progress for this course
-    const { data: lessonProgress, error } = await supabaseAdmin!
-      .from('lesson_progress')
-      .select('*, lesson:lessons(*)')
-      .eq('user_id', user.id)
-      .eq('course_id', courseId);
+    // Get lesson progress and total lesson count in parallel
+    const [progressRes, countRes] = await Promise.all([
+      supabaseAdmin!
+        .from('lesson_progress')
+        .select('*, lesson:lessons(id, title, order_index, is_free, duration_minutes)')
+        .eq('user_id', user.id)
+        .eq('course_id', courseId),
+      supabaseAdmin!
+        .from('lessons')
+        .select('id', { count: 'exact', head: true })
+        .eq('course_id', courseId),
+    ]);
+    const { data: lessonProgress, error } = progressRes;
     
     if (error) {
       console.error('Fetch progress error:', error);
@@ -89,11 +95,7 @@ export async function GET(
       );
     }
     
-    // Get total lessons count
-    const { count: totalLessons } = await supabaseAdmin!
-      .from('lessons')
-      .select('*', { count: 'exact', head: true })
-      .eq('course_id', courseId);
+    const totalLessons = countRes.count;
     
     return NextResponse.json({
       enrollment,
